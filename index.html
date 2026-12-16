@@ -23,7 +23,8 @@
     --t-med: 260ms;
     --t-slow: 420ms;
   }
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  button, .switch, .stage { touch-action: manipulation; }
   html, body { margin: 0; background: var(--bg); color: var(--ink); }
   body {
     font: 15px/1.5 "Inter", system-ui, -apple-system, sans-serif;
@@ -45,10 +46,15 @@
 
   /* ---------- Key panel ---------- */
   .panel { border: 1px solid var(--line); background: var(--surface); padding: 16px; margin-bottom: 16px; }
+  details.panel summary { list-style: none; cursor: pointer; display: flex; justify-content: space-between; align-items: center; min-height: 28px; font-weight: 600; }
+  details.panel summary::-webkit-details-marker { display: none; }
+  .chev { font-size: 13px; font-weight: 500; color: var(--accent); border-bottom: 1px solid currentColor; }
+  details[open] .chev { display: none; }
+  .ok { display: inline-block; width: 8px; height: 8px; background: var(--accent); margin-right: 8px; vertical-align: 1px; }
   label.field { display: block; font-size: 13px; font-weight: 500; margin-bottom: 4px; }
   .row { display: flex; gap: 8px; align-items: stretch; flex-wrap: wrap; }
   input[type=password], input[type=text], select {
-    font: inherit; color: var(--ink); background: var(--bg);
+    font: inherit; font-size: 16px; color: var(--ink); background: var(--bg);
     border: 1px solid var(--line); border-radius: 2px; padding: 10px 12px; min-height: 44px;
     flex: 1 1 220px; min-width: 0;
   }
@@ -84,6 +90,19 @@
     aspect-ratio: 3 / 4; overflow: hidden;
   }
   @media (min-width: 640px) { .stage { aspect-ratio: 4 / 3; } }
+  @media (max-width: 639px) {
+    body { padding-left: 12px; padding-right: 12px; padding-bottom: calc(88px + env(safe-area-inset-bottom)); }
+    header { margin: 0 0 12px; }
+    h1 { font-size: 28px; }
+    .stage { aspect-ratio: auto; height: calc(100svh - 230px); min-height: 360px; margin: 0 -12px; border-left: 0; border-right: 0; }
+    .controls {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; margin: 0;
+      padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+      background: var(--bg); border-top: 1px solid var(--line);
+    }
+    .controls .scan { flex: 1; }
+    .panel { padding: 12px; }
+  }
   video, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
   video { object-fit: cover; }
   #overlay { pointer-events: none; }
@@ -99,6 +118,15 @@
   }
   .status.on { opacity: 1; }
   .status .dot { display: inline-block; width: 6px; height: 6px; background: var(--accent); margin-right: 6px; vertical-align: 1px; }
+
+  .caption {
+    position: absolute; left: 0; right: 0; bottom: 0; padding: 10px 12px; background: rgba(27,26,23,.86);
+    color: var(--surface); font-weight: 600; font-size: 16px; line-height: 1.35;
+    transform: translateY(100%); transition: transform var(--t-med) var(--ease-out);
+  }
+  .caption.on { transform: none; }
+  .caption small { display: block; font-weight: 400; font-size: 12px; color: #CFC9BE; }
+  .tap-hint { position: absolute; right: 0; top: 0; padding: 4px 8px; font-size: 12px; color: #CFC9BE; background: rgba(27,26,23,.6); }
 
   /* ---------- Controls ---------- */
   .controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0 24px; flex-wrap: wrap; }
@@ -158,7 +186,9 @@
   .skel + .skel { margin-top: 8px; width: 60%; }
   @keyframes shimmer { from { background-position: 200% 0 } to { background-position: 0 0 } }
 
-  .err { color: var(--accent); font-size: 13px; margin: -12px 0 24px; }
+  .err { color: var(--accent); font-size: 14px; margin: 0 0 12px; padding: 8px 12px; border-left: 3px solid var(--accent); background: var(--surface); overflow-wrap: anywhere; }
+  .controls + section, .stage + .controls { }
+  section[aria-labelledby=ansHead] { margin-top: 24px; }
   .err:empty { display: none; }
   footer { margin-top: 24px; font-size: 12px; color: var(--muted); }
 
@@ -175,8 +205,9 @@
     <p class="sub">Point. Read. Check.</p>
   </header>
 
-  <section class="panel" id="keyPanel" aria-labelledby="keyLabel">
-    <label class="field" id="keyLabel" for="apiKey">Anthropic API key</label>
+  <details class="panel" id="keyPanel" open>
+    <summary><span id="keySummary">Anthropic API key</span><span class="chev" aria-hidden="true">Change</span></summary>
+    <label class="field" id="keyLabel" for="apiKey" style="margin-top:12px">Paste your key</label>
     <div class="row">
       <input id="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…">
       <button id="saveKey" type="button">Save key</button>
@@ -193,8 +224,9 @@
       </select>
     </div>
     <p class="hint" id="keyHint">Saved only in this browser (localStorage). Requests go straight from this page to api.anthropic.com.</p>
-  </section>
+  </details>
 
+  <p class="err" id="err" role="alert"></p>
   <section aria-label="Camera">
     <div class="stage" id="stage">
       <video id="video" playsinline muted autoplay></video>
@@ -205,6 +237,7 @@
           <button id="startCam" type="button">Turn on camera</button>
         </div>
       </div>
+      <div class="caption" id="caption" aria-live="polite"></div>
       <div class="status" id="status"><span class="dot"></span><span id="statusText">Live</span></div>
     </div>
 
@@ -216,7 +249,6 @@
       </label>
       <button id="scanOnce" type="button" class="scan" disabled><span class="bar"></span><span class="lbl">Scan once</span></button>
     </div>
-    <p class="err" id="err" role="alert"></p>
   </section>
 
   <section aria-labelledby="ansHead">
@@ -243,17 +275,23 @@
     set(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } },
     del(k) { try { localStorage.removeItem(k); } catch {} }
   };
+  const keyPanel = $('keyPanel');
+  function keyState(saved) {
+    $('keySummary').innerHTML = saved ? '<span class="ok"></span>API key saved' : 'Anthropic API key';
+    keyPanel.open = !saved;
+  }
   const savedKey = store.get(KEY);
+  keyState(!!savedKey);
   if (savedKey) { apiKey.value = savedKey; $('keyHint').textContent = 'Key saved in this browser. Requests go straight to api.anthropic.com.'; }
   const savedModel = store.get(MODEL); if (savedModel) $('model').value = savedModel;
   $('model').addEventListener('change', e => store.set(MODEL, e.target.value));
 
   $('saveKey').addEventListener('click', () => {
-    const v = apiKey.value.trim();
+    const v = apiKey.value.replace(/\s+/g, ''); apiKey.value = v;
     if (!v) { showErr('Paste your API key first.'); return; }
-    store.set(KEY, v) ? $('keyHint').textContent = 'Key saved in this browser. Requests go straight to api.anthropic.com.'
-                      : showErr('This browser blocked saving. The key will work until you close the page.');
     showErr('');
+    if (store.set(KEY, v)) { $('keyHint').textContent = 'Key saved in this browser. Requests go straight to api.anthropic.com.'; keyState(true); }
+    else { showErr('This browser blocked saving. The key will work until you close the page.'); keyPanel.open = false; }
   });
 
   // ---------- Hold to confirm ----------
@@ -264,7 +302,7 @@
     const done = () => {
       store.del(KEY); apiKey.value = '';
       b.querySelector('.lbl').textContent = 'Key forgotten';
-      $('keyHint').textContent = 'No key saved.';
+      $('keyHint').textContent = 'No key saved.'; keyState(false);
       setTimeout(() => { b.classList.remove('holding'); b.querySelector('.lbl').textContent = 'Hold to forget'; }, 900);
       if (live.checked) { live.checked = false; stopLive(); }
     };
@@ -286,6 +324,8 @@
       video.srcObject = stream; await video.play();
       $('placeholder').style.display = 'none';
       live.disabled = false; scanBtn.disabled = false;
+      const th = document.createElement('div'); th.className = 'tap-hint'; th.textContent = 'Tap to scan';
+      $('stage').appendChild(th); setTimeout(() => th.remove(), 4000);
       resizeOverlay();
     } catch (e) {
       showErr(e.name === 'NotAllowedError'
@@ -350,7 +390,7 @@
 
   let inFlight = false, boxes = [], boxesAt = 0;
   async function scan() {
-    const key = apiKey.value.trim();
+    const key = apiKey.value.replace(/\s+/g, '');
     if (!key) { showErr('Paste your Anthropic API key above first.'); return false; }
     if (inFlight) return true;
     const img = grabFrame(); if (!img) return true;
@@ -378,16 +418,20 @@
         })
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data?.error?.message || ('HTTP ' + res.status));
+      if (!res.ok) { const er = new Error(data?.error?.message || ('HTTP ' + res.status)); er.status = res.status; er.type = data?.error?.type; throw er; }
       const tu = (data.content || []).find(b => b.type === 'tool_use');
       const items = (tu?.input?.items || []).filter(i => i && i.answer);
       boxes = items.filter(i => Array.isArray(i.box) && i.box.length === 4).map(i => i.box); boxesAt = performance.now();
       renderAnswers(items); showErr(''); drawBoxes();
       return true;
     } catch (e) {
-      showErr(/api.key|authentication|401/i.test(e.message) ? 'That API key was rejected. Check it and save again.' : 'Claude request failed: ' + e.message);
+      const k = apiKey.value.replace(/\s+/g, '');
+      const shape = k.startsWith('sk-ant-') ? `key starts sk-ant-, ${k.length} characters` : `key doesn't start with sk-ant- (${k.length} characters)`;
+      if (!e.status) showErr('Couldn’t reach Claude (' + e.message + '). Check your connection and try again.');
+      else if (e.status === 401) { keyPanel.open = true; showErr(`Claude rejected the key (401: ${e.message}). Checked: ${shape}. A full key starts with sk-ant-api03- and is about 108 characters long.`); }
+      else showErr(`Claude error ${e.status}${e.type ? ' ' + e.type : ''}: ${e.message}`);
       if (firstLoad) renderAnswers(null);
-      return !/key|401|403/i.test(e.message);
+      return !(e.status === 401 || e.status === 403 || e.status === 400 || e.status === 404);
     } finally { inFlight = false; setStatus(live.checked ? 'Live' : null); }
   }
 
@@ -418,7 +462,15 @@
   }
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   let lastSig = '';
+  function caption(items) {
+    const c = $('caption');
+    if (!items || !items.length) { c.classList.remove('on'); return; }
+    const first = items[0];
+    c.innerHTML = `${esc(first.answer)}${items.length > 1 ? `<small>+${items.length - 1} more below</small>` : (first.question ? `<small>${esc(first.question)}</small>` : '')}`;
+    c.classList.add('on');
+  }
   function renderAnswers(items) {
+    caption(items);
     if (!items || !items.length) {
       lastSig = '';
       answersEl.innerHTML = `<li style="display:block"><p class="empty" style="border:0;padding:0">${items ? 'No question in view. Hold the page flat and steady.' : 'Nothing scanned yet.'}</p></li>`;
@@ -454,8 +506,19 @@
     };
     loop();
   }
-  function stopLive() { clearTimeout(timer); timer = null; setStatus(null); }
+  function stopLive() { clearTimeout(timer); timer = null; setStatus(null); try { wakeOff(); } catch {} }
   document.addEventListener('visibilitychange', () => { if (document.hidden && live.checked) { live.checked = false; stopLive(); } });
+
+  $('stage').addEventListener('click', (e) => {
+    if (!video.srcObject || e.target.closest('button')) return;
+    if (!live.checked) scanBtn.click();
+  });
+
+  // Keep the screen awake while Live is on
+  let wake = null;
+  async function wakeOn() { try { wake = await navigator.wakeLock?.request('screen'); } catch {} }
+  function wakeOff() { try { wake?.release(); } catch {} wake = null; }
+  live.addEventListener('change', () => live.checked ? wakeOn() : wakeOff());
 
   // ---------- Button to progress ----------
   scanBtn.addEventListener('click', async () => {
