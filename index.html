@@ -206,24 +206,31 @@
   </header>
 
   <details class="panel" id="keyPanel" open>
-    <summary><span id="keySummary">Anthropic API key</span><span class="chev" aria-hidden="true">Change</span></summary>
+    <summary><span id="keySummary">API key</span><span class="chev" aria-hidden="true">Change</span></summary>
+    <div class="row" style="margin-top:12px">
+      <label class="field" for="provider" style="align-self:center;margin:0;min-width:64px">Engine</label>
+      <select id="provider">
+        <option value="free">Free: Google AI Studio (Gemma 4 + Gemini Flash-Lite)</option>
+        <option value="claude">Claude (paid, Anthropic key)</option>
+      </select>
+    </div>
     <label class="field" id="keyLabel" for="apiKey" style="margin-top:12px">Paste your key</label>
     <div class="row">
-      <input id="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…">
+      <input id="apiKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="AIza…">
       <button id="saveKey" type="button">Save key</button>
       <button id="forgetKey" type="button" class="hold" aria-label="Hold to forget saved key">
         <span class="fill"></span><span class="lbl">Hold to forget</span>
       </button>
     </div>
-    <div class="row" style="margin-top:8px">
-      <label class="field" for="model" style="align-self:center;margin:0">Model</label>
+    <div class="row" id="modelRow" style="margin-top:8px">
+      <label class="field" for="model" style="align-self:center;margin:0;min-width:64px">Model</label>
       <select id="model">
         <option value="claude-sonnet-5-5">Claude Sonnet 5.5 (best boxes)</option>
         <option value="claude-haiku-5-5">Claude Haiku 5.5 (fastest)</option>
         <option value="claude-opus-5-5">Claude Opus 5.5 (most careful)</option>
       </select>
     </div>
-    <p class="hint" id="keyHint">Saved only in this browser (localStorage). Requests go straight from this page to api.anthropic.com.</p>
+    <p class="hint" id="keyHint"></p>
   </details>
 
   <p class="err" id="err" role="alert"></p>
@@ -256,7 +263,7 @@
     <ol class="answers" id="answers"><li style="display:block"><p class="empty" style="border:0;padding:0">Nothing scanned yet.</p></li></ol>
   </section>
 
-  <footer>Answers come from Claude and can be wrong. Use them to check your work.</footer>
+  <footer>Answers come from AI and can be wrong. Use them to check your work.</footer>
 </main>
 
 <script>
@@ -266,8 +273,10 @@
   const apiKey = $('apiKey'), live = $('live'), liveSwitch = $('liveSwitch');
   const scanBtn = $('scanOnce'), answersEl = $('answers'), errEl = $('err');
   const statusEl = $('status'), statusText = $('statusText');
-  const KEY = 'quizlens.key', MODEL = 'quizlens.model';
-  const INTERVAL = 2000;
+  const MODEL = 'quizlens.model', PROV = 'quizlens.provider';
+  const KEYS = { claude: 'quizlens.key', free: 'quizlens.key.free' };
+  const INTERVAL = 1000;          // one frame per second while Live
+  const MAX_IN_FLIGHT = 3;        // overlap requests so slow replies don't drop the rate
 
   // ---------- storage (wrapped: storage can throw) ----------
   const store = {
@@ -275,22 +284,34 @@
     set(k, v) { try { localStorage.setItem(k, v); return true; } catch { return false; } },
     del(k) { try { localStorage.removeItem(k); } catch {} }
   };
-  const keyPanel = $('keyPanel');
-  function keyState(saved) {
-    $('keySummary').innerHTML = saved ? '<span class="ok"></span>API key saved' : 'Anthropic API key';
+  const keyPanel = $('keyPanel'), provSel = $('provider');
+  const prov = () => provSel.value;
+  const HINTS = {
+    free: 'Free key, no card: aistudio.google.com/apikey → Create API key. Saved only in this browser; requests go straight to Google.',
+    claude: 'Anthropic key from console.anthropic.com (paid per scan). Saved only in this browser; requests go straight to api.anthropic.com.'
+  };
+  function refreshKeyUI() {
+    const p = prov(), saved = store.get(KEYS[p]);
+    apiKey.value = saved || '';
+    apiKey.placeholder = p === 'free' ? 'AIza…' : 'sk-ant-api03-…';
+    $('modelRow').style.display = p === 'claude' ? '' : 'none';
+    $('keyHint').innerHTML = HINTS[p].replace('aistudio.google.com/apikey', '<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>');
+    $('keySummary').innerHTML = saved ? `<span class="ok"></span>${p === 'free' ? 'Free engine' : 'Claude'} · key saved` : (p === 'free' ? 'Free engine · add key' : 'Claude · add key');
     keyPanel.open = !saved;
   }
-  const savedKey = store.get(KEY);
-  keyState(!!savedKey);
-  if (savedKey) { apiKey.value = savedKey; $('keyHint').textContent = 'Key saved in this browser. Requests go straight to api.anthropic.com.'; }
+  const savedProv = store.get(PROV); if (savedProv && KEYS[savedProv]) provSel.value = savedProv;
   const savedModel = store.get(MODEL); if (savedModel) $('model').value = savedModel;
   $('model').addEventListener('change', e => store.set(MODEL, e.target.value));
+  provSel.addEventListener('change', () => { store.set(PROV, prov()); refreshKeyUI(); keyPanel.open = true; showErr(''); });
+  refreshKeyUI();
 
   $('saveKey').addEventListener('click', () => {
     const v = apiKey.value.replace(/\s+/g, ''); apiKey.value = v;
     if (!v) { showErr('Paste your API key first.'); return; }
     showErr('');
-    if (store.set(KEY, v)) { $('keyHint').textContent = 'Key saved in this browser. Requests go straight to api.anthropic.com.'; keyState(true); }
+    if (prov() === 'claude' && v.startsWith('AIza')) { showErr('That looks like a Google key. Switch Engine to Free.'); return; }
+    if (prov() === 'free' && v.startsWith('sk-ant-')) { showErr('That looks like an Anthropic key. Switch Engine to Claude.'); return; }
+    if (store.set(KEYS[prov()], v)) refreshKeyUI();
     else { showErr('This browser blocked saving. The key will work until you close the page.'); keyPanel.open = false; }
   });
 
@@ -300,9 +321,9 @@
     const start = (e) => { e.preventDefault(); b.classList.add('holding'); t = setTimeout(done, 1100); };
     const cancel = () => { clearTimeout(t); b.classList.remove('holding'); };
     const done = () => {
-      store.del(KEY); apiKey.value = '';
+      store.del(KEYS[prov()]); apiKey.value = '';
       b.querySelector('.lbl').textContent = 'Key forgotten';
-      $('keyHint').textContent = 'No key saved.'; keyState(false);
+      refreshKeyUI();
       setTimeout(() => { b.classList.remove('holding'); b.querySelector('.lbl').textContent = 'Hold to forget'; }, 900);
       if (live.checked) { live.checked = false; stopLive(); }
     };
@@ -349,10 +370,10 @@
     const cw = r.width / scale, ch = r.height / scale;
     return { sx: (vw - cw) / 2, sy: (vh - ch) / 2, sw: cw, sh: ch };
   }
-  function grabFrame() {
+  function grabFrame(maxSide = 1280) {
     if (!video.videoWidth) return null;
     const c = visibleCrop();
-    const maxSide = 1280, k = Math.min(1, maxSide / Math.max(c.sw, c.sh));
+    const k = Math.min(1, maxSide / Math.max(c.sw, c.sh));
     const cv = document.createElement('canvas');
     cv.width = Math.round(c.sw * k); cv.height = Math.round(c.sh * k);
     cv.getContext('2d').drawImage(video, c.sx, c.sy, c.sw, c.sh, 0, 0, cv.width, cv.height);
@@ -388,51 +409,132 @@
     }
   };
 
-  let inFlight = false, boxes = [], boxesAt = 0;
+  const PROMPT = 'This is a camera photo of a quiz, worksheet or trivia card. Find each question that is fully visible, work out the correct answer, and locate the printed correct choice. If no question is readable, return an empty items list.';
+  const httpErr = (status, msg, extra = {}) => Object.assign(new Error(msg), { status }, extra);
+
+  async function askClaude(key, img) {
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-api-key': key,
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true'
+      },
+      body: JSON.stringify({
+        model: $('model').value, max_tokens: 1024,
+        tools: [TOOL], tool_choice: { type: 'tool', name: 'report_answers' },
+        messages: [{ role: 'user', content: [
+          { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: img } },
+          { type: 'text', text: PROMPT + ' Give the box around the printed correct choice.' }
+        ]}]
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw httpErr(res.status, data?.error?.message || ('HTTP ' + res.status), { type: data?.error?.type, retry: +res.headers.get('retry-after') || 0 });
+    const tu = (data.content || []).find(b => b.type === 'tool_use');
+    return (tu?.input?.items || []).map(i => ({ ...i, box: Array.isArray(i.box) && i.box.length === 4 ? i.box : null }));
+  }
+
+  // Free engine: rotate across Google AI Studio models. Limits are per model,
+  // so together they cover one scan per second.
+  const POOL = [
+    { id: 'gemini-3.5-flash-lite', rpm: 15, json: true },
+    { id: 'gemma-4-31b-it',        rpm: 30 },
+    { id: 'gemma-4-26b-a4b-it',    rpm: 30 },
+  ].map(m => ({ ...m, stamps: [], coolUntil: 0, dead: false }));
+  function pickModel() {
+    const now = Date.now();
+    let best = null, bestSpare = 0;
+    for (const m of POOL) {
+      m.stamps = m.stamps.filter(t => now - t < 60000);
+      if (m.dead || now < m.coolUntil) continue;
+      const spare = (m.rpm - 1 - m.stamps.length) / m.rpm;   // keep 1 request of headroom
+      if (m.stamps.length < m.rpm - 1 && spare > bestSpare) { best = m; bestSpare = spare; }
+    }
+    return best;
+  }
+  const FREE_PROMPT = PROMPT + ' Reply with JSON only, no markdown: {"items":[{"question":"short question","answer":"correct answer, e.g. B) Paris","reason":"one short sentence","box_2d":[ymin,xmin,ymax,xmax]}]} where box_2d is the box around the printed correct choice, normalized 0-1000, or null if the answer is not printed.';
+  function parseLoose(text) {
+    const t = String(text || '').replace(/```(?:json)?/gi, '').trim();
+    const i = t.search(/[\[{]/); if (i < 0) return { items: [] };
+    const body = t.slice(i), end = Math.max(body.lastIndexOf('}'), body.lastIndexOf(']'));
+    const v = JSON.parse(body.slice(0, end + 1));
+    return Array.isArray(v) ? { items: v } : v;
+  }
+  async function askFree(key, img) {
+    const m = pickModel();
+    if (!m) throw httpErr(429, 'all free models are at their per-minute limit', { soft: true });
+    m.stamps.push(Date.now());
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m.id}:generateContent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [
+          { inline_data: { mime_type: 'image/jpeg', data: img } },
+          { text: FREE_PROMPT }
+        ]}],
+        generationConfig: { temperature: 0, maxOutputTokens: 800, ...(m.json ? { responseMimeType: 'application/json' } : {}) }
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = data?.error?.message || ('HTTP ' + res.status);
+      const reason = JSON.stringify(data?.error?.details || '');
+      if (res.status === 429) {
+        const d = /"retryDelay":"(\d+)/.exec(reason);
+        m.coolUntil = Date.now() + (/PerDay/i.test(reason + msg) ? 3600e3 : (d ? +d[1] * 1000 : 30e3));
+        throw httpErr(429, msg, { soft: true });
+      }
+      if (res.status === 404 || (res.status === 400 && /not (found|supported)|model/i.test(msg) && !/API key/i.test(msg))) {
+        m.dead = true; throw httpErr(res.status, `${m.id}: ${msg}`, { soft: true });
+      }
+      if (res.status >= 500) { m.coolUntil = Date.now() + 5000; throw httpErr(res.status, msg, { soft: true }); }
+      throw httpErr(res.status, msg, { keyBad: /API key|API_KEY/i.test(msg + reason) });
+    }
+    const text = (data.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
+    let parsed; try { parsed = parseLoose(text); } catch { throw httpErr(0, 'unreadable reply', { soft: true }); }
+    return (parsed.items || []).map(i => {
+      const b = i.box_2d || i.box;
+      return { question: i.question, answer: i.answer, reason: i.reason,
+               box: Array.isArray(b) && b.length === 4 ? [b[1], b[0], b[3], b[2]] : null };  // -> [x0,y0,x1,y1]
+    });
+  }
+
+  let inFlight = 0, seq = 0, applied = 0, boxes = [], boxesAt = 0, softErrs = 0, claudeCool = 0;
+  // Returns false when Live should stop (bad key etc.)
   async function scan() {
     const key = apiKey.value.replace(/\s+/g, '');
-    if (!key) { showErr('Paste your Anthropic API key above first.'); return false; }
-    if (inFlight) return true;
-    const img = grabFrame(); if (!img) return true;
-    inFlight = true; setStatus('Reading…');
+    if (!key) { keyPanel.open = true; showErr(prov() === 'free' ? 'Paste your free Google AI Studio key above first.' : 'Paste your Anthropic API key above first.'); return false; }
+    if (inFlight >= MAX_IN_FLIGHT) return true;
+    if (prov() === 'claude' && Date.now() < claudeCool) return true;
+    const img = grabFrame(prov() === 'free' ? 768 : 1280); if (!img) return true;
+    const my = ++seq; inFlight++; setStatus('Reading…');
     const firstLoad = !answersEl.querySelector('.a');
-    if (firstLoad) showSkeleton();
+    if (firstLoad && my === 1 + applied) showSkeleton();
     try {
-      const res = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'x-api-key': key,
-          'anthropic-version': '2023-06-01',
-          'anthropic-dangerous-direct-browser-access': 'true'
-        },
-        body: JSON.stringify({
-          model: $('model').value,
-          max_tokens: 1024,
-          tools: [TOOL],
-          tool_choice: { type: 'tool', name: 'report_answers' },
-          messages: [{ role: 'user', content: [
-            { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: img } },
-            { type: 'text', text: 'This is a camera photo of a quiz, worksheet or trivia card. Find each question that is fully visible, work out the correct answer, and give the box around the printed correct choice. If no question is readable, return an empty items list.' }
-          ]}]
-        })
-      });
-      const data = await res.json();
-      if (!res.ok) { const er = new Error(data?.error?.message || ('HTTP ' + res.status)); er.status = res.status; er.type = data?.error?.type; throw er; }
-      const tu = (data.content || []).find(b => b.type === 'tool_use');
-      const items = (tu?.input?.items || []).filter(i => i && i.answer);
-      boxes = items.filter(i => Array.isArray(i.box) && i.box.length === 4).map(i => i.box); boxesAt = performance.now();
-      renderAnswers(items); showErr(''); drawBoxes();
+      const items = (prov() === 'free' ? await askFree(key, img) : await askClaude(key, img)).filter(i => i && i.answer);
+      softErrs = 0;
+      if (my > applied) {            // ignore replies that arrive after a newer one
+        applied = my;
+        boxes = items.filter(i => i.box).map(i => i.box); boxesAt = performance.now();
+        renderAnswers(items); showErr(''); drawBoxes();
+      }
       return true;
     } catch (e) {
-      const k = apiKey.value.replace(/\s+/g, '');
-      const shape = k.startsWith('sk-ant-') ? `key starts sk-ant-, ${k.length} characters` : `key doesn't start with sk-ant- (${k.length} characters)`;
-      if (!e.status) showErr('Couldn’t reach Claude (' + e.message + '). Check your connection and try again.');
-      else if (e.status === 401) { keyPanel.open = true; showErr(`Claude rejected the key (401: ${e.message}). Checked: ${shape}. A full key starts with sk-ant-api03- and is about 108 characters long.`); }
-      else showErr(`Claude error ${e.status}${e.type ? ' ' + e.type : ''}: ${e.message}`);
+      if (prov() === 'claude' && e.status === 429) { claudeCool = Date.now() + (e.retry || 5) * 1000; e.soft = true; }
+      if (e.soft) {
+        if (++softErrs >= 4) showErr(e.status === 429 ? 'Hit the free per-minute limit. Slowing down for a moment.' : 'Some scans failed (' + e.message + '). Still trying.');
+        return true;
+      }
+      const k = key, isFree = prov() === 'free';
+      if (!e.status) showErr('Couldn’t reach ' + (isFree ? 'Google' : 'Claude') + ' (' + e.message + '). Check your connection and try again.');
+      else if (isFree && (e.keyBad || e.status === 403)) { keyPanel.open = true; showErr(`Google rejected the key (${e.status}: ${e.message}). A Google AI Studio key starts with AIza and is 39 characters; yours is ${k.length}.`); }
+      else if (!isFree && e.status === 401) { keyPanel.open = true; showErr(`Claude rejected the key (401: ${e.message}). Yours ${k.startsWith('sk-ant-') ? 'starts sk-ant-' : 'doesn’t start with sk-ant-'} and is ${k.length} characters; a full key starts sk-ant-api03- and is about 108.`); }
+      else showErr(`${isFree ? 'Google' : 'Claude'} error ${e.status}${e.type ? ' ' + e.type : ''}: ${e.message}`);
       if (firstLoad) renderAnswers(null);
-      return !(e.status === 401 || e.status === 403 || e.status === 400 || e.status === 404);
-    } finally { inFlight = false; setStatus(live.checked ? 'Live' : null); }
+      return false;
+    } finally { inFlight--; setStatus(live.checked ? 'Live' : null); }
   }
 
   // ---------- Boxes ----------
@@ -496,15 +598,13 @@
     live.checked ? startLive() : stopLive();
   });
   function startLive() {
-    setStatus('Live');
-    const loop = async () => {
+    setStatus('Live'); softErrs = 0;
+    const tick = () => {
       if (!live.checked) return;
-      const t0 = performance.now();
-      const ok = await scan();
-      if (!ok) { live.checked = false; stopLive(); return; }
-      timer = setTimeout(loop, Math.max(0, INTERVAL - (performance.now() - t0)));
+      scan().then(ok => { if (!ok && live.checked) { live.checked = false; stopLive(); } });
+      timer = setTimeout(tick, INTERVAL);
     };
-    loop();
+    tick();
   }
   function stopLive() { clearTimeout(timer); timer = null; setStatus(null); try { wakeOff(); } catch {} }
   document.addEventListener('visibilitychange', () => { if (document.hidden && live.checked) { live.checked = false; stopLive(); } });
