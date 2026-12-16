@@ -370,14 +370,14 @@
     const cw = r.width / scale, ch = r.height / scale;
     return { sx: (vw - cw) / 2, sy: (vh - ch) / 2, sw: cw, sh: ch };
   }
-  function grabFrame(maxSide = 1280) {
+  function grabFrame(maxSide = 1280, q = 0.72) {
     if (!video.videoWidth) return null;
     const c = visibleCrop();
     const k = Math.min(1, maxSide / Math.max(c.sw, c.sh));
     const cv = document.createElement('canvas');
     cv.width = Math.round(c.sw * k); cv.height = Math.round(c.sh * k);
     cv.getContext('2d').drawImage(video, c.sx, c.sy, c.sw, c.sh, 0, 0, cv.width, cv.height);
-    return cv.toDataURL('image/jpeg', 0.72).split(',')[1];
+    return cv.toDataURL('image/jpeg', q).split(',')[1];
   }
 
   // ---------- Claude ----------
@@ -439,48 +439,58 @@
   // Free engine: rotate across Google AI Studio models. Limits are per model,
   // so together they cover one scan per second.
   const POOL = [
-    { id: 'gemini-3.5-flash-lite', rpm: 15, json: true },
-    { id: 'gemma-4-31b-it',        rpm: 30 },
+    { id: 'gemini-3.5-flash-lite', rpm: 15, think: true },
     { id: 'gemma-4-26b-a4b-it',    rpm: 30 },
-  ].map(m => ({ ...m, stamps: [], coolUntil: 0, dead: false }));
+    { id: 'gemma-4-31b-it',        rpm: 30 },
+  ].map(m => ({ ...m, stamps: [], coolUntil: 0, dead: false, ms: 0, n: 0 }));
+  // Fastest available model wins; untried models get one try so we learn their speed.
   function pickModel() {
     const now = Date.now();
-    let best = null, bestSpare = 0;
+    let best = null;
     for (const m of POOL) {
       m.stamps = m.stamps.filter(t => now - t < 60000);
-      if (m.dead || now < m.coolUntil) continue;
-      const spare = (m.rpm - 1 - m.stamps.length) / m.rpm;   // keep 1 request of headroom
-      if (m.stamps.length < m.rpm - 1 && spare > bestSpare) { best = m; bestSpare = spare; }
+      if (m.dead || now < m.coolUntil || m.stamps.length >= m.rpm - 1) continue;
+      if (!best || m.ms < best.ms) best = m;
     }
     return best;
   }
-  const FREE_PROMPT = PROMPT + ' Reply with JSON only, no markdown: {"items":[{"question":"short question","answer":"correct answer, e.g. B) Paris","reason":"one short sentence","box_2d":[ymin,xmin,ymax,xmax]}]} where box_2d is the box around the printed correct choice, normalized 0-1000, or null if the answer is not printed.';
-  function parseLoose(text) {
-    const t = String(text || '').replace(/```(?:json)?/gi, '').trim();
-    const i = t.search(/[\[{]/); if (i < 0) return { items: [] };
-    const body = t.slice(i), end = Math.max(body.lastIndexOf('}'), body.lastIndexOf(']'));
-    const v = JSON.parse(body.slice(0, end + 1));
-    return Array.isArray(v) ? { items: v } : v;
+  const FREE_PROMPT = 'Camera photo of a quiz. For each fully visible question, reply with ONE line, nothing else:\n' +
+    'ANSWER | ymin xmin ymax xmax | question in at most 6 words\n' +
+    'ANSWER = the correct choice as printed, e.g. B) Paris. The four numbers box that printed correct choice on a 0-1000 scale; write - if it is not printed. ' +
+    'No markdown, no explanations. If no question is readable reply NONE.';
+  function parseLines(text, final) {
+    const lines = String(text).replace(/```\w*/g, '').split('\n');
+    if (!final) lines.pop();                 // last line may still be arriving
+    const items = [];
+    for (const ln of lines) {
+      const parts = ln.split('|').map(x => x.trim());
+      if (parts.length < 2 || !parts[0] || /^NONE$/i.test(parts[0])) continue;
+      const n = (parts[1].match(/-?\d+(\.\d+)?/g) || []).map(Number);
+      items.push({ answer: parts[0].replace(/^[-*\d.\s]*ANSWER\s*[:=]?\s*/i, ''), question: parts[2] || '',
+                   box: n.length === 4 ? [n[1], n[0], n[3], n[2]] : null });   // -> [x0,y0,x1,y1]
+    }
+    return items;
   }
-  async function askFree(key, img) {
+  async function askFree(key, img, onItems) {
     const m = pickModel();
     if (!m) throw httpErr(429, 'all free models are at their per-minute limit', { soft: true });
     m.stamps.push(Date.now());
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m.id}:generateContent`, {
+    const t0 = performance.now();
+    const gen = { temperature: 0, maxOutputTokens: 220 };
+    if (m.think) gen.thinkingConfig = { thinkingLevel: 'minimal' };
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${m.id}:streamGenerateContent?alt=sse`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
-        contents: [{ role: 'user', parts: [
-          { inline_data: { mime_type: 'image/jpeg', data: img } },
-          { text: FREE_PROMPT }
-        ]}],
-        generationConfig: { temperature: 0, maxOutputTokens: 800, ...(m.json ? { responseMimeType: 'application/json' } : {}) }
+        contents: [{ role: 'user', parts: [ { inline_data: { mime_type: 'image/jpeg', data: img } }, { text: FREE_PROMPT } ] }],
+        generationConfig: gen
       })
     });
-    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
       const msg = data?.error?.message || ('HTTP ' + res.status);
       const reason = JSON.stringify(data?.error?.details || '');
+      if (res.status === 400 && m.think && /think/i.test(msg)) { m.think = false; m.stamps.pop(); return askFree(key, img, onItems); }
       if (res.status === 429) {
         const d = /"retryDelay":"(\d+)/.exec(reason);
         m.coolUntil = Date.now() + (/PerDay/i.test(reason + msg) ? 3600e3 : (d ? +d[1] * 1000 : 30e3));
@@ -492,34 +502,60 @@
       if (res.status >= 500) { m.coolUntil = Date.now() + 5000; throw httpErr(res.status, msg, { soft: true }); }
       throw httpErr(res.status, msg, { keyBad: /API key|API_KEY/i.test(msg + reason) });
     }
-    const text = (data.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
-    let parsed; try { parsed = parseLoose(text); } catch { throw httpErr(0, 'unreadable reply', { soft: true }); }
-    return (parsed.items || []).map(i => {
-      const b = i.box_2d || i.box;
-      return { question: i.question, answer: i.answer, reason: i.reason,
-               box: Array.isArray(b) && b.length === 4 ? [b[1], b[0], b[3], b[2]] : null };  // -> [x0,y0,x1,y1]
-    });
+    // Read the stream and hand over answers line by line as they arrive.
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = '', text = '', shown = 0, firstAt = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const ln = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+        if (!ln.startsWith('data:')) continue;
+        try {
+          const ev = JSON.parse(ln.slice(5));
+          text += (ev.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
+        } catch {}
+      }
+      const items = parseLines(text, false);
+      if (items.length > shown) { shown = items.length; if (!firstAt) firstAt = performance.now(); onItems(items, false); }
+    }
+    const items = parseLines(text, true);
+    const took = (firstAt || performance.now()) - t0;
+    m.ms = m.n ? m.ms * 0.7 + took * 0.3 : took; m.n++;
+    lastMs = took;
+    onItems(items, true);
+    return items;
   }
 
-  let inFlight = 0, seq = 0, applied = 0, boxes = [], boxesAt = 0, softErrs = 0, claudeCool = 0;
+  let inFlight = 0, seq = 0, applied = 0, boxes = [], boxesAt = 0, softErrs = 0, claudeCool = 0, lastMs = 0;
+  function apply(my, items) {
+    if (my < applied) return;                // a newer scan already answered
+    applied = my;
+    items = items.filter(i => i && i.answer);
+    boxes = items.filter(i => i.box).map(i => i.box); boxesAt = performance.now();
+    renderAnswers(items); drawBoxes();
+  }
   // Returns false when Live should stop (bad key etc.)
   async function scan() {
     const key = apiKey.value.replace(/\s+/g, '');
     if (!key) { keyPanel.open = true; showErr(prov() === 'free' ? 'Paste your free Google AI Studio key above first.' : 'Paste your Anthropic API key above first.'); return false; }
     if (inFlight >= MAX_IN_FLIGHT) return true;
     if (prov() === 'claude' && Date.now() < claudeCool) return true;
-    const img = grabFrame(prov() === 'free' ? 768 : 1280); if (!img) return true;
-    const my = ++seq; inFlight++; setStatus('Reading…');
+    const img = prov() === 'free' ? grabFrame(640, 0.6) : grabFrame(1024, 0.7); if (!img) return true;
+    const my = ++seq; inFlight++;
+    if (!live.checked) setStatus('Reading…');
     const firstLoad = !answersEl.querySelector('.a');
     if (firstLoad && my === 1 + applied) showSkeleton();
     try {
-      const items = (prov() === 'free' ? await askFree(key, img) : await askClaude(key, img)).filter(i => i && i.answer);
-      softErrs = 0;
-      if (my > applied) {            // ignore replies that arrive after a newer one
-        applied = my;
-        boxes = items.filter(i => i.box).map(i => i.box); boxesAt = performance.now();
-        renderAnswers(items); showErr(''); drawBoxes();
+      if (prov() === 'free') {
+        await askFree(key, img, (items, final) => { if (items.length || final) apply(my, items); });
+      } else {
+        const t0 = performance.now();
+        apply(my, await askClaude(key, img)); lastMs = performance.now() - t0;
       }
+      softErrs = 0; showErr('');
       return true;
     } catch (e) {
       if (prov() === 'claude' && e.status === 429) { claudeCool = Date.now() + (e.retry || 5) * 1000; e.soft = true; }
@@ -534,7 +570,10 @@
       else showErr(`${isFree ? 'Google' : 'Claude'} error ${e.status}${e.type ? ' ' + e.type : ''}: ${e.message}`);
       if (firstLoad) renderAnswers(null);
       return false;
-    } finally { inFlight--; setStatus(live.checked ? 'Live' : null); }
+    } finally {
+      inFlight--;
+      if (live.checked) setStatus('Live' + (lastMs ? ' · ' + (lastMs / 1000).toFixed(1) + 's' : '')); else setStatus(null);
+    }
   }
 
   // ---------- Boxes ----------
